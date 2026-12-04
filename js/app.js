@@ -87,6 +87,37 @@
   function save(k, v) { try { localStorage.setItem("cav_" + k, JSON.stringify(v)); } catch (e) { } }
   var saved = load("saved", []), basket = load("basket", []), requests = load("requests", []);
 
+  /* ---------------- Currency ---------------- */
+  var CURS = S.currencies || [["USD", "US dollar", "$"]];
+  function curInfo(code) { for (var i = 0; i < CURS.length; i++) if (CURS[i][0] === code) return CURS[i]; return CURS[0]; }
+  var currency = curInfo(load("currency", S.defaultCurrency || CURS[0][0]))[0];
+  function setCurrency(code) { currency = curInfo(code)[0]; save("currency", currency); }
+  function currencyOptions(sel) {
+    return CURS.map(function (c) { return '<option value="' + c[0] + '"' + (c[0] === sel ? " selected" : "") + ">" + c[0] + " · " + esc(c[1]) + "</option>"; }).join("");
+  }
+  var rates = null, ratesLive = false;
+  function getRates(cb) {
+    if (rates) return cb();
+    var cached = load("rates", null);
+    if (cached && cached.t && Date.now() - cached.t < 12 * 3600 * 1000) { rates = cached.r; ratesLive = true; return cb(); }
+    rates = S.fallbackRates || { USD: 1 }; ratesLive = false;
+    var done = false, finish = function () { if (!done) { done = true; cb(); } };
+    setTimeout(finish, 2500); // don't keep visitors waiting on a slow connection
+    if (!window.fetch) return finish();
+    fetch("https://open.er-api.com/v6/latest/USD").then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.rates && j.rates.GHS) { rates = j.rates; ratesLive = true; save("rates", { t: Date.now(), r: j.rates }); if (done) cb(); }
+      finish();
+    }).catch(finish);
+  }
+  // Format an amount given in US dollars in the chosen currency, rounded to a friendly figure
+  function convertNice(usd, code) {
+    code = code || currency;
+    var v = usd * ((rates && rates[code]) || (S.fallbackRates || {})[code] || 1);
+    var step = v >= 100000 ? 1000 : v >= 10000 ? 100 : v >= 1000 ? 10 : 1;
+    return Math.round(v / step) * step;
+  }
+  function moneyFrom(usd, code) { return curInfo(code || currency)[2] + convertNice(usd, code).toLocaleString("en-US"); }
+
   function itemFor(key) {
     var p = key.split(":"), t = p[0], id = p[1], x;
     if (t === "tour") { x = find(D.tours, id); return x && { key: key, title: x.title, img: x.img, meta: x.duration + " · " + x.region, href: "#/tour/" + id }; }
@@ -102,7 +133,17 @@
   }
 
   /* ---------------- Messaging ---------------- */
-  function waLink(text) { return "https://wa.me/" + S.whatsapp + (text ? "?text=" + encodeURIComponent(text) : ""); }
+  function waLink(text, number) { return "https://wa.me/" + (number || S.whatsapp) + (text ? "?text=" + encodeURIComponent(text) : ""); }
+  var PHONES = (S.phones && S.phones.length) ? S.phones : [{ display: S.phoneDisplay, tel: S.phoneTel, whatsapp: S.whatsapp }];
+  // One number with Call · Text · WhatsApp buttons
+  function phoneCards(msg) {
+    return '<div class="phone-cards">' + PHONES.map(function (p) {
+      return '<div class="phone-card"><a class="phone-num" href="tel:' + esc(p.tel) + '">' + ic("phone") + esc(p.display) + "</a>" +
+        '<div class="phone-btns"><a class="pbtn" href="tel:' + esc(p.tel) + '" aria-label="Call ' + esc(p.display) + '">' + ic("phone") + "Call</a>" +
+        '<a class="pbtn" href="sms:' + esc(p.tel) + '" aria-label="Text ' + esc(p.display) + '">' + ic("chat") + "Text</a>" +
+        '<a class="pbtn pbtn-wa" target="_blank" rel="noopener" href="' + waLink(msg || "Hello Club Alpha Voyage!", p.whatsapp) + '" aria-label="WhatsApp ' + esc(p.display) + '">' + WA_ICON + "WhatsApp</a></div></div>";
+    }).join("") + "</div>";
+  }
   function mailLink(subject, body) { return "mailto:" + S.email + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body); }
 
   var toastTimer;
@@ -125,8 +166,10 @@
       .map(function (k) { return '<a href="' + esc(S.social[k]) + '" target="_blank" rel="noopener" aria-label="' + SOCIAL_NAMES[k] + '" title="' + SOCIAL_NAMES[k] + " " + esc(S.socialHandle || "") + '">' + ic(k) + "</a>"; }).join("");
   }
   function contactLines() {
-    return "<span>" + ic("phone") + '<a href="tel:' + esc(S.phoneTel || S.phoneDisplay) + '">' + esc(S.phoneDisplay) + "</a> · " +
-      '<a target="_blank" rel="noopener" href="' + waLink() + '">WhatsApp</a></span>' +
+    return PHONES.map(function (p) {
+      return '<span class="phone-line">' + ic("phone") + '<a href="tel:' + esc(p.tel) + '"><strong>' + esc(p.display) + "</strong></a>" +
+        '<small><a href="tel:' + esc(p.tel) + '">Call</a> · <a href="sms:' + esc(p.tel) + '">Text</a> · <a target="_blank" rel="noopener" href="' + waLink("", p.whatsapp) + '">WhatsApp</a></small></span>';
+    }).join("") +
       "<span>" + ic("mail") + '<a href="mailto:' + esc(S.email) + '">' + esc(S.email) + "</a></span>" +
       (S.socialHandle ? "<span>" + ic("instagram") + esc(S.socialHandle) + "</span>" : "") +
       "<span>" + ic("pin") + '<a target="_blank" rel="noopener" href="' + mapLink() + '" title="Open in Google Maps">' + esc(S.address) + "</a></span><span>" + ic("clock") + esc(S.hours) + "</span>";
@@ -153,7 +196,8 @@
       '<button class="icon-btn drawer-close" data-close-drawer aria-label="Close menu">' + ic("close") + "</button>" +
       DRAWER.map(function (n) { return '<a class="dl" href="' + n[0] + '">' + n[1] + "</a>"; }).join("") +
       '<a class="btn btn-gold" style="margin-top:22px" href="#/plan">Plan My Trip</a>' +
-      '<a class="btn btn-wa" style="margin-top:10px" target="_blank" rel="noopener" href="' + waLink("Hello Club Alpha Voyage, I'd like help planning a trip.") + '">' + WA_ICON + " Chat on WhatsApp</a></nav>";
+      '<a class="btn btn-wa" style="margin-top:10px" target="_blank" rel="noopener" href="' + waLink("Hello Club Alpha Voyage, I'd like help planning a trip.") + '">' + WA_ICON + " Chat on WhatsApp</a>" +
+      '<div class="drawer-phones">' + phoneCards("Hello Club Alpha Voyage, I'd like help planning a trip.") + "</div></nav>";
 
     var soc = socialLinks();
 
@@ -247,6 +291,10 @@
     var inner;
     if (type === "select") {
       inner = '<select id="f-' + name + '" name="' + name + '"' + req + ">" + opt.map(function (o) { return "<option" + (String(o) === String(val) ? " selected" : "") + ">" + esc(o) + "</option>"; }).join("") + "</select>";
+    } else if (type === "money") {
+      var cur = curInfo((q && q.currency) || currency)[0];
+      inner = '<div class="money"><select name="currency" aria-label="Currency" data-currency>' + currencyOptions(cur) + "</select>" +
+        '<input id="f-' + name + '" name="' + name + '" type="text" inputmode="decimal" autocomplete="off" value="' + esc(val) + '" placeholder="' + esc(opt || "Amount") + '"' + req + "></div>";
     } else if (type === "textarea") {
       inner = '<textarea id="f-' + name + '" name="' + name + '" placeholder="' + esc(opt || "") + '"' + req + ">" + esc(val) + "</textarea>";
     } else if (type === "checks") {
@@ -279,7 +327,10 @@
     var fd = new FormData(form), lines = [], data = {};
     fd.forEach(function (v, k) { if (!v) return; data[k] = data[k] ? data[k] + ", " + v : v; });
     var labels = {};
-    $$(".field", form).forEach(function (f) { var l = $("label", f), inp = $("[name]", f); if (l && inp) labels[inp.name] = l.childNodes[0].textContent.trim(); });
+    $$(".field", form).forEach(function (f) { var l = $("label", f), inp = $('[name]:not([name="currency"])', f); if (l && inp) labels[inp.name] = l.childNodes[0].textContent.trim(); });
+    // Budget is sent as "GHS 15,000"; the currency on its own is not listed
+    if (data.budget && data.currency) data.budget = data.currency + " " + data.budget + " (" + curInfo(data.currency)[1] + ")";
+    delete data.currency;
     var title = form.getAttribute("data-title");
     lines.push("Hello Club Alpha Voyage! I'd like a quote: " + title);
     lines.push("");
@@ -296,6 +347,7 @@
       '<p class="muted">Your request <strong>' + ref + "</strong> is ready. Send it to us on WhatsApp for the fastest reply, or by email. We usually respond within a few hours during business hours.</p>" +
       "<pre>" + esc(text) + "</pre>" +
       '<div class="actions"><a class="btn btn-wa" target="_blank" rel="noopener" href="' + waLink("[" + ref + "] " + text) + '">' + WA_ICON + " Send on WhatsApp</a>" +
+      PHONES.slice(1).map(function (p) { return '<a class="btn btn-ghost" target="_blank" rel="noopener" href="' + waLink("[" + ref + "] " + text, p.whatsapp) + '">' + WA_ICON + " Or WhatsApp our other line " + esc(p.display) + "</a>"; }).join("") +
       '<a class="btn btn-ghost" href="' + mailLink("Quote request " + ref + ": " + title, text) + '">' + ic("mail") + " Send by email</a>" +
       '<button class="btn btn-ghost" data-copy>' + ic("copy") + " Copy message</button></div>");
     $("[data-copy]").addEventListener("click", function () { if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { toast("Message copied"); }); });
@@ -383,7 +435,7 @@
       '<div class="grid g3 swipe">' + D.guides.slice(0, 3).map(guideCard).join("") + "</div></div></section>" +
 
       '<section class="section"><div class="wrap faq-wrap"><div class="reveal"><div class="eyebrow">Questions before you book</div><h2>Good to know</h2><p class="lead" style="margin-bottom:26px">Can\'t find your answer? See all FAQs or message us.</p>' +
-      '<div class="contact-card"><h3>Talk to a real person</h3><p>Our team answers on WhatsApp, usually within a few hours.</p><a class="btn btn-wa btn-block" target="_blank" rel="noopener" href="' + waLink("Hello Club Alpha Voyage, I have a question.") + '">' + WA_ICON + " " + esc(S.phoneDisplay) + '</a><a class="btn btn-light btn-block" style="margin-top:10px" href="#/faq">See all FAQs</a></div></div>' +
+      '<div class="contact-card"><h3>Talk to a real person</h3><p>Call, text or WhatsApp either of our numbers. We usually reply within a few hours.</p>' + phoneCards("Hello Club Alpha Voyage, I have a question.") + '<a class="btn btn-light btn-block" style="margin-top:14px" href="#/faq">See all FAQs</a></div></div>' +
       '<div class="reveal d1">' + faqList(D.faqs.slice(0, 5)) + "</div></div></section>" +
 
       '<section class="section tight"><div class="wrap"><div class="partner reveal"><span class="ico">' + ic("store") + '</span><div><div class="eyebrow" style="margin-bottom:6px">For hotels, drivers and tour operators</div><h3>Partner with Club Alpha Voyage</h3><p>Reach travellers planning their Ghana trip from home and abroad. We bring you confirmed bookings and handle the planning with the customer.</p></div><a class="btn btn-ghost" href="#/list-your-business">List your business ' + ic("arrow") + "</a></div></div></section>" +
@@ -480,7 +532,7 @@
       '<section class="section"><div class="wrap"><div class="grid g3">' + D.stays.map(stayCard).join("") + "</div></div></section>" +
       '<section class="section alt"><div class="wrap split"><div class="reveal"><div class="eyebrow">Request a stay</div><h2>Tell us what you\'re looking for</h2><p class="lead">We\'ll reply with two or three options to suit your budget, each with photos, location and an itemised price.</p>' +
       '<ul class="ticks" style="margin-top:24px">' + ["Secure, well-reviewed properties", "Airport pickup can be added to the same quote", "Long stays and family groups welcome"].map(function (t) { return "<li>" + ic("checkCircle") + "<span>" + t + "</span></li>"; }).join("") + "</ul></div>" +
-      quoteForm("stay", "Accommodation", [["area", "Where", "text", "Accra, Cape Coast, Kumasi…"], ["type", "Type of stay", "select", ["Any", "Hotel", "Beach resort", "Villa", "Apartment", "Lodge", "Guesthouse"]], ["checkin", "Check in", "date"], ["checkout", "Check out", "date"], ["guests", "Guests", "number", "2"], ["budget", "Budget per night", "select", ["Flexible", "Under $60", "$60 – $150", "$150 – $300", "$300+"]]], q) +
+      quoteForm("stay", "Accommodation", [["area", "Where", "text", "Accra, Cape Coast, Kumasi…"], ["type", "Type of stay", "select", ["Any", "Hotel", "Beach resort", "Villa", "Apartment", "Lodge", "Guesthouse"]], ["checkin", "Check in", "date"], ["checkout", "Check out", "date"], ["guests", "Guests", "number", "2"], ["budget", "Budget per night", "money", "e.g. 1,500 (or leave blank)", false, true]], q) +
       "</div></section>";
     return { html: html, hero: true };
   }
@@ -516,7 +568,7 @@
         return '<div class="service reveal d' + i + '"><span class="ico">' + ic(s[0]) + "</span><h3>" + s[1] + "</h3><p>" + s[2] + "</p></div>";
       }).join("") + "</div></div></section>" +
       '<section class="section alt"><div class="wrap split"><div class="reveal"><div class="eyebrow">Request fares</div><h2>Where would you like to go?</h2><p class="lead">We\'ll compare routes and airlines and send you the best options for your dates and budget. Fares change quickly, so prices are confirmed at the time of booking.</p></div>' +
-      quoteForm("flight", "Flights / holiday abroad", [["from", "From", "text", "Accra (ACC)"], ["to", "To", "text", "City or country"], ["depart", "Departure date", "date"], ["return", "Return date", "date", "", false, true], ["travellers", "Travellers", "number", "1"], ["cabin", "Cabin", "select", ["Economy", "Premium economy", "Business", "First"]], ["extras", "Also include", "checks", ["Hotel", "Travel insurance", "Visa support", "Airport transfer"], true, true]], q) + "</div></section>";
+      quoteForm("flight", "Flights / holiday abroad", [["from", "From", "text", "Accra (ACC)"], ["to", "To", "text", "City or country"], ["depart", "Departure date", "date"], ["return", "Return date", "date", "", false, true], ["travellers", "Travellers", "number", "1"], ["cabin", "Cabin", "select", ["Economy", "Premium economy", "Business", "First"]], ["budget", "Total budget", "money", "Optional", true, true],["extras", "Also include", "checks", ["Hotel", "Travel insurance", "Visa support", "Airport transfer"], true, true]], q) + "</div></section>";
     return { html: html, hero: true };
   }
 
@@ -543,7 +595,7 @@
       }).join("") + "</div></div></section>" +
       '<section class="section alt"><div class="wrap split"><div class="reveal"><div class="eyebrow">What we coordinate</div><h2>We handle the logistics, you enjoy the moment</h2>' +
       '<ul class="ticks" style="margin:24px 0">' + ["Airport pickups for guests arriving on different flights", "Hotel room blocks near your venue", "Coaches and minibuses between venues", "Tours and day trips for guests", "Flights for guests travelling from Ghana", "A single point of contact on WhatsApp"].map(function (t) { return "<li>" + ic("checkCircle") + "<span>" + t + "</span></li>"; }).join("") + "</ul></div>" +
-      quoteForm("group", "Group / event travel", [["eventType", "Type of trip or event", "select", ["Wedding", "Family reunion", "Funeral / memorial", "Church trip", "School trip", "Corporate retreat", "Festival / concert", "Other"]], ["groupSize", "Group size", "number", "20"], ["eventDate", "Main event date", "date"], ["location", "Location in Ghana", "text", "City or venue"], ["needs", "What do you need?", "checks", ["Airport pickups", "Accommodation", "Group transport", "Tours", "Flights", "Event venue"], true]], q) + "</div></section>" + ctaBand();
+      quoteForm("group", "Group / event travel", [["eventType", "Type of trip or event", "select", ["Wedding", "Family reunion", "Funeral / memorial", "Church trip", "School trip", "Corporate retreat", "Festival / concert", "Other"]], ["groupSize", "Group size", "number", "20"], ["eventDate", "Main event date", "date"], ["location", "Location in Ghana", "text", "City or venue"], ["budget", "Overall budget", "money", "Optional", true, true],["needs", "What do you need?", "checks", ["Airport pickups", "Accommodation", "Group transport", "Tours", "Flights", "Event venue"], true]], q) + "</div></section>" + ctaBand();
     return { html: html, hero: true };
   }
 
@@ -583,7 +635,7 @@
         ["destinations", "Places you'd like to visit", "text", "e.g. Accra, Cape Coast, Volta", true, true],
         ["services", "What can we arrange?", "checks", ["Airport pickup", "Accommodation", "Tours", "Car & driver", "Flights", "Visa support", "Event tickets"], true, true],
         ["interests", "Interests", "checks", ["History & heritage", "Beaches", "Nature & hiking", "Wildlife", "Food", "Nightlife", "Culture & crafts", "Relaxation"], true, true],
-        ["budget", "Budget per person (excluding international flights)", "select", ["Flexible", "Under $500", "$500 – $1,500", "$1,500 – $3,000", "$3,000+"]]
+        ["budget", "Budget per person (excluding international flights)", "money", "e.g. 15,000 (or leave blank if flexible)", true, true]
       ], q, { withBasket: true, heading: "Your trip", sub: "The more you tell us, the better your plan." }) +
       '</div><aside><div class="side-card"><span class="eyebrow" style="margin-bottom:8px">What happens next</span><ol class="steps" style="margin:10px 0 0">' +
       "<li><div><strong>We read your request</strong><span>A real person, not a bot.</span></div></li><li><div><strong>We check with our partners</strong><span>Availability for your dates.</span></div></li><li><div><strong>You get your plan</strong><span>Itemised, with clear cancellation terms.</span></div></li></ol>" +
@@ -596,6 +648,7 @@
     function seg(name, opts, def) { return '<div class="seg" data-seg="' + name + '">' + opts.map(function (o) { return '<button type="button" data-v="' + o[0] + '"' + (o[0] === def ? ' class="on"' : "") + ">" + o[1] + "</button>"; }).join("") + "</div>"; }
     var html = pageHero({ crumb: "Trip Cost Estimator", eyebrow: "Trip cost estimator", title: "How much will my <em class=\"gold-text\">Ghana trip</em> cost?", lead: "Move the sliders for a rough idea of your budget in Ghana. Your quote will confirm the exact price." }) +
       '<section class="section"><div class="wrap est"><div class="form-card"><div class="form-grid">' +
+      '<div class="field full"><label for="est-cur">Show prices in</label><select id="est-cur" data-currency data-est-cur>' + currencyOptions(currency) + "</select></div>" +
       '<div class="field full"><label>Days in Ghana: <span data-out="days">7</span></label><input class="range" type="range" min="1" max="30" value="7" data-in="days"></div>' +
       '<div class="field full"><label>Travellers: <span data-out="people">2</span></label><input class="range" type="range" min="1" max="20" value="2" data-in="people"></div>' +
       '<div class="field full"><label>Accommodation</label>' + seg("stay", [["budget", "Budget"], ["comfort", "Comfort"], ["luxury", "Luxury"]], "comfort") + "</div>" +
@@ -604,13 +657,13 @@
       '<div class="field full"><label>Food &amp; dining</label>' + seg("food", [["budget", "Local spots"], ["comfort", "Mix"], ["luxury", "Fine dining"]], "comfort") + "</div>" +
       '<div class="field full"><label class="check" style="text-transform:none;letter-spacing:0"><input type="checkbox" data-in="pickup" checked><span>Airport pickup &amp; drop-off</span></label></div>' +
       '</div></div><aside class="est-total" aria-live="polite"><div class="eyebrow">Estimated total</div><div class="big" data-total>$0</div><div data-pp style="color:rgba(249,245,236,.8)"></div><table data-breakdown></table>' +
-      '<p style="font-size:12.5px;color:rgba(249,245,236,.65)">A rough guide in US dollars, excluding international flights and visas. It is not a quote: prices depend on season, availability and your exact plans.</p>' +
+      '<p style="font-size:12.5px;color:rgba(249,245,236,.65)">A rough guide, excluding international flights and visas. It is not a quote: prices depend on season, availability and your exact plans. <span data-rate-note></span></p>' +
       '<a class="btn btn-gold btn-block" data-est-plan href="#/plan">Get an exact quote ' + ic("arrow") + "</a></aside></div></section>";
     return {
       actionbar: '<div class="ab-total"><small>Estimated total</small><strong data-mini-total></strong></div><a class="btn btn-gold ab-main" data-est-plan href="#/plan">Get exact quote</a>',
       html: html, hero: true, after: function () {
         var st = { stay: "comfort", transport: "private", tours: "moderate", food: "comfort" };
-        function money(n) { return "$" + Math.round(n).toLocaleString("en-US"); }
+        var money = function (usd) { return moneyFrom(usd); };
         function calc() {
           var days = +$("[data-in=days]").value, people = +$("[data-in=people]").value, nights = Math.max(days - 1, 1);
           $("[data-out=days]").textContent = days; $("[data-out=people]").textContent = people;
@@ -625,14 +678,19 @@
           $("[data-breakdown]").innerHTML = [["Accommodation", stay], ["Transport", transport], ["Tours & activities", tours], ["Food & dining", food], ["Airport transfers", pickup]]
             .map(function (r) { return "<tr><td>" + r[0] + "</td><td>" + money(r[1]) + "</td></tr>"; }).join("");
           var mini = $("[data-mini-total]"); if (mini) mini.textContent = money(total * 0.85) + " – " + money(total * 1.15);
-          var planHref = "#/plan?adults=" + people + "&when=" + encodeURIComponent(days + " days") + "&notes=" + encodeURIComponent("Estimator: " + days + " days, " + people + " travellers, " + st.stay + " stays, " + st.transport + " transport");
+          var note = $("[data-rate-note]");
+          if (note) note.textContent = currency === "USD" ? "" : (ratesLive ? "Converted at today's exchange rate." : "Converted at an approximate exchange rate.");
+          var planHref = "#/plan?adults=" + people + "&when=" + encodeURIComponent(days + " days") +
+            "&currency=" + currency + "&budget=" + encodeURIComponent(convertNice(total / people).toLocaleString("en-US")) + "&notes=" + encodeURIComponent("Estimator: " + days + " days, " + people + " travellers, " + st.stay + " stays, " + st.transport + " transport");
           $$("[data-est-plan]").forEach(function (a) { a.href = planHref; });
         }
         $$("[data-seg]").forEach(function (s) {
           s.addEventListener("click", function (e) { var b = e.target.closest("button"); if (!b) return; st[s.getAttribute("data-seg")] = b.getAttribute("data-v"); $$("button", s).forEach(function (x) { x.classList.toggle("on", x === b); }); calc(); });
         });
         $$("[data-in]").forEach(function (i) { i.addEventListener("input", calc); });
+        $("[data-est-cur]").addEventListener("change", function (e) { setCurrency(e.target.value); calc(); });
         calc();
+        getRates(calc); // refresh with live exchange rates once they arrive
       }
     };
   }
@@ -668,7 +726,7 @@
     return '<section class="section"><div class="wrap faq-wrap"><div class="reveal"><div class="eyebrow">FAQ</div><h2>Questions</h2><a class="link-arrow" href="#/faq">See all FAQs ' + ic("arrow") + '</a></div><div class="reveal d1">' + faqList(list) + "</div></div></section>";
   }
   function pageFaq() {
-    return { html: pageHero({ crumb: "FAQ", eyebrow: "Help centre", title: "Frequently asked questions" }) + '<section class="section"><div class="wrap faq-wrap"><div class="reveal"><div class="contact-card"><h3>Still have a question?</h3><p>Message us and a real person will reply.</p><a class="btn btn-wa btn-block" target="_blank" rel="noopener" href="' + waLink("Hello Club Alpha Voyage, I have a question.") + '">' + WA_ICON + ' WhatsApp us</a><a class="btn btn-light btn-block" style="margin-top:10px" href="#/contact">Contact page</a></div></div><div class="reveal d1">' + faqList(D.faqs) + "</div></div></section>", hero: true };
+    return { html: pageHero({ crumb: "FAQ", eyebrow: "Help centre", title: "Frequently asked questions" }) + '<section class="section"><div class="wrap faq-wrap"><div class="reveal"><div class="contact-card"><h3>Still have a question?</h3><p>Call, text or WhatsApp us and a real person will reply.</p>' + phoneCards("Hello Club Alpha Voyage, I have a question.") + '<a class="btn btn-light btn-block" style="margin-top:14px" href="#/contact">Contact page</a></div></div><div class="reveal d1">' + faqList(D.faqs) + "</div></div></section>", hero: true };
   }
   function pageHow() {
     return { html: pageHero({ img: "1787913585741-fc36987613b7", crumb: "How It Works", eyebrow: "How it works", title: "Simple, transparent, <em class=\"gold-text\">personal</em>", lead: "No accounts, no hidden fees, no payment until you're happy with your quote." }) +
@@ -692,7 +750,8 @@
       '<section class="section"><div class="wrap detail"><div>' + quoteForm("contact", "General enquiry", [["topic", "Topic", "select", ["Trip planning", "Tours", "Airport pickup", "Car rental", "Flights", "Visa", "Group travel", "Partnership", "Other"]]], q, { button: "Send message" }) + "</div>" +
       '<aside><div class="side-card"><h3>Get in touch</h3><div class="foot-contact" style="margin:18px 0;color:var(--ink)">' + contactLines() + "</div>" +
       '<div class="socials contact-socials">' + socialLinks() + "</div>" +
-      '<div class="actions"><a class="btn" href="tel:' + esc(S.phoneTel || S.phoneDisplay) + '">' + ic("phone") + ' Call us</a><a class="btn btn-wa" target="_blank" rel="noopener" href="' + waLink("Hello Club Alpha Voyage!") + '">' + WA_ICON + ' Chat on WhatsApp</a><a class="btn btn-ghost" href="mailto:' + esc(S.email) + '">' + ic("mail") + " Email us</a></div></div></aside></div></section>" +
+      phoneCards("Hello Club Alpha Voyage!") +
+      '<div class="actions"><a class="btn btn-ghost" href="mailto:' + esc(S.email) + '">' + ic("mail") + " Email us</a></div></div></aside></div></section>" +
       '<section class="section alt"><div class="wrap"><div class="section-head"><div><div class="eyebrow">Visit us</div><h2>Find our office in Accra</h2><p class="lead">' + esc(S.address) + " · " + esc(S.hours) + '</p></div><a class="btn" target="_blank" rel="noopener" href="' + mapLink() + '">' + ic("pin") + " Get directions</a></div>" +
       '<div class="map-frame reveal"><iframe title="Map showing the Club Alpha Voyage office in Accra" src="' + mapEmbed() + '" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe></div></div></section>';
     return { html: html, hero: true };
@@ -861,6 +920,8 @@
       location.hash = tab.go + (qs.length ? "?" + qs.join("&") : "") + (tab.id === "tours" ? "" : "#form");
     }
   });
+  // Remember the client's currency choice for every budget field and the estimator
+  document.addEventListener("change", function (e) { if (e.target.matches && e.target.matches("[data-currency]")) setCurrency(e.target.value); });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") { closeModal(); closeDrawer(); } });
   window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("hashchange", render);

@@ -263,7 +263,8 @@ window.DATA = {
     ["Can you book flights for me?", "Yes. Tell us where and when, and we'll send fare options. We can add hotels, insurance and airport transfers too."]
   ],
 
-  // Rough figures for the Trip Cost Estimator, in USD per person.
+  // Rough figures for the Trip Cost Estimator, in USD per person. Keep these in US dollars:
+  // the estimator converts them into whichever currency the client picks (GHS, EUR, GBP…).
   // TODO: replace with your own typical rates. The estimator always tells visitors it is not a quote.
   estimator: {
     stayPerNight: { budget: 45, comfort: 110, luxury: 260 },
